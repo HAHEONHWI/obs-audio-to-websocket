@@ -1,13 +1,6 @@
 #pragma once
 
-// These macros are defined in CMakeLists.txt, don't redefine them here
-
-#include <websocketpp/config/asio_no_tls.hpp>
-#include <websocketpp/client.hpp>
-#include <websocketpp/connection.hpp>
-#include <websocketpp/logger/levels.hpp>
-#include <websocketpp/common/thread.hpp>
-#include <websocketpp/common/memory.hpp>
+#include <ixwebsocket/IXWebSocket.h>
 #include <thread>
 #include <mutex>
 #include <functional>
@@ -17,10 +10,6 @@
 #include "audio-format.hpp"
 
 namespace obs_audio_to_websocket {
-
-// Using non-TLS client for simplicity (ws:// only) - matching obs-websocket
-using client = websocketpp::client<websocketpp::config::asio>;
-using message_ptr = websocketpp::config::asio::message_type::ptr;
 
 class WebSocketPPClient : public std::enable_shared_from_this<WebSocketPPClient> {
 public:
@@ -50,31 +39,33 @@ public:
 	bool IsReconnecting() const { return m_reconnecting.load(); }
 	int GetReconnectAttempts() const { return m_reconnectAttempts.load(); }
 
+	void SetAuthToken(const std::string &token);
+	bool HasAuthToken() const;
+	void SetAllowSelfSignedCerts(bool allow);
+	bool AllowSelfSignedCerts() const;
+
 private:
-	void Run();
-	void OnOpen(websocketpp::connection_hdl hdl);
-	void OnClose(websocketpp::connection_hdl hdl);
-	void OnMessage(websocketpp::connection_hdl hdl, message_ptr msg);
-	void OnFail(websocketpp::connection_hdl hdl);
+	void ApplyConnectionSettings();
+	bool StartSocket();
+	void OnIxMessage(const ix::WebSocketMessagePtr &msg);
 	void ScheduleReconnect();
 	void DoReconnect();
 
-	client m_client;
-	websocketpp::connection_hdl m_hdl;
-	mutable std::mutex m_hdlMutex; // Protect m_hdl access
-	std::thread m_thread;
-	bool m_threadRunning{false};
+	ix::WebSocket m_ws;
+	mutable std::mutex m_configMutex;
 
 	std::atomic<bool> m_connected{false};
 	std::atomic<bool> m_running{false};
 	std::atomic<bool> m_shouldReconnect{true};
+	std::atomic<bool> m_stoppingSocket{false};
 
-	// Reconnection state
 	std::thread m_reconnectThread;
 	std::atomic<int> m_reconnectAttempts{0};
 	std::atomic<bool> m_reconnecting{false};
 
 	std::string m_uri;
+	std::string m_authToken;
+	bool m_allowSelfSignedCerts{false};
 
 	OnConnectedCallback m_onConnected;
 	OnDisconnectedCallback m_onDisconnected;

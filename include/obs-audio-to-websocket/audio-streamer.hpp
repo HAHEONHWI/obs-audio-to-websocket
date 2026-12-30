@@ -37,6 +37,25 @@ public:
 		return m_wsUrl;
 	}
 
+	void SetAuthToken(const std::string &token)
+	{
+		std::lock_guard<std::mutex> lock(m_urlMutex);
+		m_authToken = token;
+	}
+	std::string GetAuthToken() const
+	{
+		std::lock_guard<std::mutex> lock(m_urlMutex);
+		return m_authToken;
+	}
+	bool HasAuthToken() const
+	{
+		std::lock_guard<std::mutex> lock(m_urlMutex);
+		return !m_authToken.empty();
+	}
+
+	void SetAllowSelfSignedCerts(bool allow) { m_allowSelfSignedCerts.store(allow); }
+	bool AllowSelfSignedCerts() const { return m_allowSelfSignedCerts.load(); }
+
 	void SetAudioSource(const std::string &sourceName);
 	std::string GetAudioSource() const { return m_audioSourceName; }
 
@@ -88,11 +107,13 @@ private:
 	OBSSourceWrapper m_audioSource;
 	std::string m_audioSourceName;
 	std::string m_wsUrl = "ws://localhost:8889/audio";
+	std::string m_authToken;
 	bool m_rawPcmMode{true}; // Send 16kHz mono PCM without header (for WhisperLiveKit)
 
 	std::atomic<bool> m_streaming{false};
 	std::atomic<bool> m_shuttingDown{false};
 	std::atomic<bool> m_autoConnectEnabled{false};
+	std::atomic<bool> m_allowSelfSignedCerts{false};
 	std::atomic<float> m_transcriptionGain{1.0f};
 	std::atomic<double> m_dataRate{0.0};
 

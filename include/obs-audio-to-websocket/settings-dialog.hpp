@@ -32,6 +32,8 @@ private slots:
 	void onTestConnection();
 	void onAudioSourceChanged(const QString &source);
 	void onUrlChanged(const QString &url);
+	void onTokenChanged(const QString &token);
+	void onAllowSelfSignedToggled(bool enabled);
 	void onAutoConnectToggled(bool enabled);
 	void onGainChanged(double gain);
 
@@ -61,6 +63,8 @@ private:
 
 	// UI Elements
 	QLineEdit *m_urlEdit;
+	QLineEdit *m_tokenEdit;
+	QCheckBox *m_allowSelfSignedCheckBox;
 	QPushButton *m_testButton;
 	QCheckBox *m_autoConnectCheckBox;
 	QComboBox *m_audioSourceCombo;

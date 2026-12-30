@@ -59,7 +59,7 @@ SettingsDialog::~SettingsDialog()
 void SettingsDialog::setupUi()
 {
 	setWindowTitle(T("AudioStreamerSettings"));
-	setFixedSize(450, 440);
+	setFixedSize(450, 520);
 
 	auto *mainLayout = new QVBoxLayout(this);
 
@@ -75,8 +75,18 @@ void SettingsDialog::setupUi()
 	m_testButton = new QPushButton(T("TestConnection"), this);
 	connectionLayout->addWidget(m_testButton, 0, 3);
 
+	connectionLayout->addWidget(new QLabel(T("AuthToken"), this), 1, 0);
+	m_tokenEdit = new QLineEdit(this);
+	m_tokenEdit->setEchoMode(QLineEdit::Password);
+	m_tokenEdit->setPlaceholderText(T("AuthTokenPlaceholder"));
+	connectionLayout->addWidget(m_tokenEdit, 1, 1, 1, 3);
+
+	m_allowSelfSignedCheckBox = new QCheckBox(T("AllowSelfSignedCerts"), this);
+	m_allowSelfSignedCheckBox->setToolTip(T("AllowSelfSignedCertsTooltip"));
+	connectionLayout->addWidget(m_allowSelfSignedCheckBox, 2, 0, 1, 4);
+
 	m_autoConnectCheckBox = new QCheckBox(T("AutoConnect"), this);
-	connectionLayout->addWidget(m_autoConnectCheckBox, 1, 0, 1, 4);
+	connectionLayout->addWidget(m_autoConnectCheckBox, 3, 0, 1, 4);
 
 	mainLayout->addWidget(connectionGroup);
 
@@ -164,6 +174,8 @@ void SettingsDialog::connectSignals()
 	connect(m_startStopButton, &QPushButton::clicked, this, &SettingsDialog::onStartStopToggled);
 	connect(m_audioSourceCombo, &QComboBox::currentTextChanged, this, &SettingsDialog::onAudioSourceChanged);
 	connect(m_urlEdit, &QLineEdit::textChanged, this, &SettingsDialog::onUrlChanged);
+	connect(m_tokenEdit, &QLineEdit::textChanged, this, &SettingsDialog::onTokenChanged);
+	connect(m_allowSelfSignedCheckBox, &QCheckBox::toggled, this, &SettingsDialog::onAllowSelfSignedToggled);
 	connect(m_autoConnectCheckBox, &QCheckBox::toggled, this, &SettingsDialog::onAutoConnectToggled);
 	connect(m_gainSpinBox, QOverload<double>::of(&QDoubleSpinBox::valueChanged), this,
 		&SettingsDialog::onGainChanged);
@@ -191,6 +203,8 @@ void SettingsDialog::loadSettings()
 	// Setting a widget below would otherwise fire its change slot, which saves every
 	// field and overwrites the stored values before they are read.
 	const QSignalBlocker urlBlocker(m_urlEdit);
+	const QSignalBlocker tokenBlocker(m_tokenEdit);
+	const QSignalBlocker selfSignedBlocker(m_allowSelfSignedCheckBox);
 	const QSignalBlocker sourceBlocker(m_audioSourceCombo);
 	const QSignalBlocker autoConnectBlocker(m_autoConnectCheckBox);
 	const QSignalBlocker gainBlocker(m_gainSpinBox);
@@ -202,6 +216,18 @@ void SettingsDialog::loadSettings()
 	} else {
 		m_urlEdit->setText(QString::fromStdString(m_streamer->GetWebSocketUrl()));
 	}
+
+	const char *token = config_get_string(config, "AudioStreamer", "AuthToken");
+	if (token) {
+		m_tokenEdit->setText(token);
+		m_streamer->SetAuthToken(token);
+	} else {
+		m_tokenEdit->setText(QString::fromStdString(m_streamer->GetAuthToken()));
+	}
+
+	bool allowSelfSigned = config_get_bool(config, "AudioStreamer", "AllowSelfSignedCerts");
+	m_allowSelfSignedCheckBox->setChecked(allowSelfSigned);
+	m_streamer->SetAllowSelfSignedCerts(allowSelfSigned);
 
 	const char *source = config_get_string(config, "AudioStreamer", "AudioSource");
 	if (source && strlen(source) > 0) {
@@ -224,7 +250,8 @@ void SettingsDialog::loadSettings()
 bool SettingsDialog::saveSettings()
 {
 	// Silently fail if UI elements don't exist yet
-	if (!m_urlEdit || !m_audioSourceCombo || !m_autoConnectCheckBox || !m_gainSpinBox) {
+	if (!m_urlEdit || !m_tokenEdit || !m_allowSelfSignedCheckBox || !m_audioSourceCombo || !m_autoConnectCheckBox ||
+	    !m_gainSpinBox) {
 		return false;
 	}
 
@@ -243,9 +270,12 @@ bool SettingsDialog::saveSettings()
 
 	// Save settings
 	std::string urlStdString = m_urlEdit->text().trimmed().toStdString();
+	std::string tokenStdString = m_tokenEdit->text().trimmed().toStdString();
 	std::string audioSourceStdString = m_audioSourceCombo->currentText().toStdString();
 	config_set_string(config, "AudioStreamer", "WebSocketUrl", urlStdString.c_str());
+	config_set_string(config, "AudioStreamer", "AuthToken", tokenStdString.c_str());
 	config_set_string(config, "AudioStreamer", "AudioSource", audioSourceStdString.c_str());
+	config_set_bool(config, "AudioStreamer", "AllowSelfSignedCerts", m_allowSelfSignedCheckBox->isChecked());
 	config_set_bool(config, "AudioStreamer", "AutoConnect", m_autoConnectCheckBox->isChecked());
 	config_set_double(config, "AudioStreamer", "TranscriptionGain", m_gainSpinBox->value());
 
@@ -271,7 +301,7 @@ void SettingsDialog::onTestConnection()
 	}
 
 	// Validate URL format
-	if (!url.startsWith("ws://")) {
+	if (!url.startsWith("ws://") && !url.startsWith("wss://")) {
 		QMessageBox::warning(this, T("InvalidUrl"), T("InvalidUrlScheme"));
 		return;
 	}
@@ -297,6 +327,8 @@ void SettingsDialog::onTestConnection()
 
 	// Create a temporary WebSocket client for testing
 	auto testClient = std::make_shared<WebSocketPPClient>();
+	testClient->SetAuthToken(m_tokenEdit->text().trimmed().toStdString());
+	testClient->SetAllowSelfSignedCerts(m_allowSelfSignedCheckBox->isChecked());
 
 	// Capture error messages using thread-safe signal
 	QString errorMsg;
@@ -350,6 +382,18 @@ void SettingsDialog::onUrlChanged(const QString &url)
 {
 	m_streamer->SetWebSocketUrl(url.toStdString());
 	// Save settings immediately
+	saveSettings();
+}
+
+void SettingsDialog::onTokenChanged(const QString &token)
+{
+	m_streamer->SetAuthToken(token.trimmed().toStdString());
+	saveSettings();
+}
+
+void SettingsDialog::onAllowSelfSignedToggled(bool enabled)
+{
+	m_streamer->SetAllowSelfSignedCerts(enabled);
 	saveSettings();
 }
 
@@ -419,6 +463,8 @@ void SettingsDialog::updateStreamingStatus(bool streaming)
 		m_audioSourceCombo->setEnabled(false);
 		m_refreshButton->setEnabled(false);
 		m_urlEdit->setEnabled(false);
+		m_tokenEdit->setEnabled(false);
+		m_allowSelfSignedCheckBox->setEnabled(false);
 		m_testButton->setEnabled(false);
 	} else {
 		m_startStopButton->setText(T("StartStreaming"));
@@ -427,6 +473,8 @@ void SettingsDialog::updateStreamingStatus(bool streaming)
 		m_audioSourceCombo->setEnabled(true);
 		m_refreshButton->setEnabled(true);
 		m_urlEdit->setEnabled(true);
+		m_tokenEdit->setEnabled(true);
+		m_allowSelfSignedCheckBox->setEnabled(true);
 		m_testButton->setEnabled(true);
 		// Start button enabled when audio source is selected
 		m_startStopButton->setEnabled(!m_audioSourceCombo->currentText().isEmpty());

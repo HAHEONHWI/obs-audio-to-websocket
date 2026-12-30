@@ -105,6 +105,16 @@ void AudioStreamer::LoadSettings()
 		m_wsUrl = url;
 	}
 
+	const char *token = config_get_string(config, "AudioStreamer", "AuthToken");
+	{
+		std::lock_guard<std::mutex> lock(m_urlMutex);
+		m_authToken = token ? token : "";
+	}
+	blog(LOG_INFO, "[Audio to WebSocket] Authorization token %s", HasAuthToken() ? "set" : "not set");
+
+	bool allowSelfSigned = config_get_bool(config, "AudioStreamer", "AllowSelfSignedCerts");
+	m_allowSelfSignedCerts.store(allowSelfSigned);
+
 	const char *source = config_get_string(config, "AudioStreamer", "AudioSource");
 	if (source && strlen(source) > 0) {
 		std::lock_guard<std::recursive_mutex> lock(m_sourceMutex);
@@ -132,10 +142,14 @@ void AudioStreamer::ConnectToWebSocket()
 	}
 
 	std::string url;
+	std::string token;
 	{
 		std::lock_guard<std::mutex> lock(m_urlMutex);
 		url = m_wsUrl;
+		token = m_authToken;
 	}
+	m_wsClient->SetAuthToken(token);
+	m_wsClient->SetAllowSelfSignedCerts(m_allowSelfSignedCerts.load());
 	m_wsClient->Connect(url);
 }
 
