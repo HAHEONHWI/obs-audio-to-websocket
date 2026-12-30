@@ -1,6 +1,6 @@
 # OBS Audio to WebSocket Plugin
 
-[![Build Status](https://github.com/omnyist/obs-audio-to-websocket/actions/workflows/push.yaml/badge.svg)](https://github.com/omnyist/obs-audio-to-websocket/actions/workflows/push.yaml)
+[![Build Status](https://github.com/HAHEONHWI/obs-audio-to-websocket/actions/workflows/push.yaml/badge.svg)](https://github.com/HAHEONHWI/obs-audio-to-websocket/actions/workflows/push.yaml)
 
 An OBS Studio plugin that streams the audio of one OBS source to a WebSocket server, live. It is built for speech-to-text: the audio is sent as 16 kHz, mono, 16-bit PCM, which is what most speech recognizers want.
 
@@ -11,7 +11,8 @@ The plugin taps the source **after its filters** (noise suppression, compressor,
 If you're wiring this into a bot or script, or an assistant is helping you do it, these are the facts that matter:
 
 - **The plugin is the WebSocket client.** Your program runs a WebSocket server on the URL you set in the plugin (default `ws://localhost:8889/audio`). OBS connects to it, not the other way round.
-- **Only `ws://` works.** There is no TLS, so `wss://` URLs are rejected.
+- **`ws://` and `wss://` both work.** `wss://` uses TLS and verifies the server certificate against the system trust store, including the hostname. A testing-only checkbox can allow self-signed certificates; it is off by default.
+- **Optional Bearer token.** If you set a token, the plugin sends `Authorization: Bearer <token>` on the first connect and on every reconnect. The token is never written to the OBS log.
 - **The payload is raw audio.** Every message is binary: 16 kHz, mono, signed 16-bit little-endian PCM. There is no header, and there are no JSON or text messages.
 - **It's the processed audio.** The plugin taps the source after its OBS filters, so what your server receives is what you hear after your noise suppression, compressor and so on. Nothing is sent while the source is muted.
 - **Google Speech-to-Text can't take a WebSocket directly.** Your server forwards the audio to Google's streaming API as `LINEAR16`, 16000 Hz, 1 channel. See [Using it with Google Speech-to-Text](#using-it-with-google-speech-to-text).
@@ -21,6 +22,8 @@ If you're wiring this into a bot or script, or an assistant is helping you do it
 ## Features
 
 - Streams any OBS audio source, such as your microphone, to a WebSocket server
+- `ws://` and `wss://` (TLS) connections
+- Optional `Authorization: Bearer` token, sent on connect and reconnect
 - Audio is sent after the source's OBS filters
 - 16 kHz mono 16-bit PCM, no header, ready for speech recognizers
 - Adjustable gain on the outgoing audio (does not change your stream or recording)
@@ -36,7 +39,7 @@ If you're wiring this into a bot or script, or an assistant is helping you do it
 
 ## Installation
 
-Download the build for your platform from the [Releases page](https://github.com/omnyist/obs-audio-to-websocket/releases), then close OBS and install it.
+Download the build for your platform from the [Releases page](https://github.com/HAHEONHWI/obs-audio-to-websocket/releases), then close OBS and install it.
 
 **Windows**
 - Run the installer (`...-windows-x64.exe`). This is the easy way.
@@ -45,6 +48,7 @@ Download the build for your platform from the [Releases page](https://github.com
 **macOS**
 - Run the .pkg, or extract the .tar.xz and copy the `.plugin` bundle to `~/Library/Application Support/obs-studio/plugins/`.
 - Releases are not signed or notarized yet. If macOS refuses to open the .pkg, right-click it and choose Open, or allow it under System Settings → Privacy & Security.
+- TLS on macOS uses SecureTransport and the system trust store. The plugin does not bundle OpenSSL.
 
 **Linux**
 - Install the .deb if the release has one, or build from source (below).
@@ -55,12 +59,58 @@ Start OBS again. The settings live under **Tools → Audio to WebSocket Settings
 
 1. Start your WebSocket server (see [Writing a server](#writing-a-server)).
 2. In OBS, open Tools → Audio to WebSocket Settings.
-3. Set the URL, for example `ws://localhost:8889/audio`. Only `ws://` is supported, not `wss://`.
-4. Pick your audio source. Microphones are listed first.
-5. Leave **Gain** at `1.0x` unless the server needs a louder signal (see [Gain](#gain)).
-6. Click Start Streaming. The status line shows when the connection is up.
+3. Set the URL, for example `ws://localhost:8889/audio` or `wss://example.com/audio`.
+4. Optionally paste a Bearer token. Leave **Allow self-signed certificates** unchecked unless you are testing against a local self-signed server.
+5. Pick your audio source. Microphones are listed first.
+6. Leave **Gain** at `1.0x` unless the server needs a louder signal (see [Gain](#gain)).
+7. Click Start Streaming. The status line shows when the connection is up.
 
 Auto-connect: with "Auto-connect when streaming starts" checked, the plugin connects when you start streaming in OBS and disconnects when you stop. It does not start on its own when OBS launches. Use the button if you want audio flowing while you are not live.
+
+## TLS and authentication
+
+### Plugin settings
+
+| Setting | Default | Meaning |
+|---|---|---|
+| URL | `ws://localhost:8889/audio` | `ws://` for plain WebSocket, `wss://` for TLS |
+| Token | empty | If set, sent as `Authorization: Bearer <token>` |
+| Allow self-signed certificates | off | Testing only. Skips certificate and hostname checks for `wss://` |
+
+`wss://` verifies the server certificate with the platform trust store:
+
+- **macOS:** SecureTransport and the system keychain
+- **Windows:** Mbed TLS and the Windows Root certificate store
+- **Linux:** OpenSSL and the system CA bundle, plus a hostname check
+
+The token is stored in the OBS user config like the other plugin settings. Logs only say whether a token is set.
+
+### Server checks
+
+Reject the handshake unless the header matches the token you issued. Compare in constant time when you can:
+
+```python
+import hmac
+from websockets.asyncio.server import serve
+
+EXPECTED = "replace-with-your-token"
+
+def authorized(headers) -> bool:
+    got = headers.get("Authorization", "")
+    expected = f"Bearer {EXPECTED}"
+    return hmac.compare_digest(got, expected)
+
+async def handler(websocket):
+    if not authorized(websocket.request.headers):
+        await websocket.close(code=4401, reason="unauthorized")
+        return
+    async for message in websocket:
+        if isinstance(message, bytes):
+            # 16 kHz mono s16le PCM
+            pass
+```
+
+A TLS server needs a certificate the client trusts (a public CA, or your own CA installed in the system trust store). Self-signed certificates fail unless the plugin's testing checkbox is on.
 
 ## Using it with Google Speech-to-Text
 
@@ -91,7 +141,16 @@ import { WebSocketServer } from 'ws';
 
 const wss = new WebSocketServer({ port: 8889 });
 
-wss.on('connection', (socket) => {
+wss.on('connection', (socket, request) => {
+  const expected = process.env.AUDIO_WS_TOKEN;
+  if (expected) {
+    const got = request.headers['authorization'] || '';
+    if (got !== `Bearer ${expected}`) {
+      socket.close(4401, 'unauthorized');
+      return;
+    }
+  }
+
   console.log('OBS connected');
 
   socket.on('message', (data, isBinary) => {
@@ -105,7 +164,7 @@ wss.on('connection', (socket) => {
 });
 ```
 
-The default URL in the plugin is `ws://localhost:8889/audio`. This server accepts any path, so that works as is.
+The default URL in the plugin is `ws://localhost:8889/audio`. This server accepts any path, so that works as is. For `wss://`, terminate TLS in front of this server or use a TLS-capable WebSocket server, and validate the same `Authorization` header.
 
 ## Gain
 
@@ -131,7 +190,9 @@ While the source is muted in OBS, nothing is sent.
 
 ### Connection
 - Make sure the server is running before you click Start Streaming
-- Check the URL starts with `ws://` and the port matches your server
+- Check the URL starts with `ws://` or `wss://` and the port matches your server
+- For `wss://`, the certificate must be trusted by the system and match the hostname, unless you enabled the self-signed testing option
+- If the server requires a token, paste the same value into the Token field
 - Check firewall settings if the server is on another machine
 - The plugin retries with a growing delay, up to 10 attempts, then stops and says so
 
@@ -141,20 +202,29 @@ While the source is muted in OBS, nothing is sent.
 - The OBS log shows a warning after about 10 seconds of silence
 
 ### Logs
-Messages from the plugin start with `[Audio to WebSocket]` in OBS's log (Help → Log Files).
+Messages from the plugin start with `[Audio to WebSocket]` in OBS's log (Help → Log Files). Logs may say whether a token is set. They never include the token value.
 
 ## Building
 
 This plugin uses the official OBS plugin template build system.
 
-Requirements: CMake 3.28+, Qt6 and a C++17 compiler (Visual Studio 2022 on Windows, Xcode 14+ on macOS, GCC 11+ on Linux). On macOS and Linux you also need nlohmann-json (`brew install nlohmann-json` or `sudo apt-get install nlohmann-json3-dev`). WebSocket++ and Asio are downloaded automatically.
+Requirements: CMake 3.28+, Qt6 and a C++17 compiler (Visual Studio 2022 on Windows, Xcode 14+ on macOS, GCC 11+ on Linux). On macOS and Linux you also need nlohmann-json (`brew install nlohmann-json` or `sudo apt-get install nlohmann-json3-dev`). Linux also needs OpenSSL development headers (`libssl-dev`). IXWebSocket is downloaded automatically. On Windows, Mbed TLS is downloaded and linked statically. On macOS, TLS uses SecureTransport.
 
 ```bash
-git clone https://github.com/omnyist/obs-audio-to-websocket.git
+git clone https://github.com/HAHEONHWI/obs-audio-to-websocket.git
 cd obs-audio-to-websocket
 
 cmake --preset macos            # or windows-x64, ubuntu-x86_64
 cmake --build --preset macos
+```
+
+Standalone TLS/auth tests (no OBS required):
+
+```bash
+cmake -S tests -B build_ws_tests
+cmake --build build_ws_tests
+python3 -m pip install websockets
+bash tests/run_tls_auth_test.sh build_ws_tests
 ```
 
 GitHub Actions builds every push to `main`, and builds the release packages for tagged versions.
@@ -165,4 +235,12 @@ Contributions are welcome. Issues and pull requests are open.
 
 ## License
 
-GPL-2.0, the same as OBS Studio.
+This plugin is licensed under **GPL-2.0**, the same as OBS Studio. See [LICENSE](LICENSE).
+
+If you distribute binaries, you must also provide the corresponding source under GPL-2.0.
+
+Third-party components used by this plugin:
+
+- IXWebSocket — BSD 3-Clause
+- Mbed TLS (Windows builds) — Apache-2.0
+- nlohmann/json — MIT
